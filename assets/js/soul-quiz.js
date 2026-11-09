@@ -16,7 +16,7 @@
  *   第三段  +25 题（其中最后 10 题固定）  累计满分 400
  *     <300      → 高契合，赠奶茶券
  *     300–369   → 请吃饭券
- *     370–399   → 解锁隐藏内容，凭令牌免密钥进入
+ *     370–399   → 发「契合凭证」，本人核对后手工签发专属链接
  *     =400      → 再加一个愿望券
  *
  * 抽题：从 60 题的池里随机抽 5 + 10 + 15（不重复），最后 10 题固定，共 40 题。
@@ -34,6 +34,16 @@
   var bank = null;
   var rules = null;
   var state = null;
+
+  /* 每题的 A/B/C/D 显示排列只留内存，绝不写进 state / sessionStorage：
+     否则别人打开浏览器存储就能直接读到「显示位 → 原始下标」的映射。
+     答案存的是原始下标，所以刷新后重新生成排列也不影响计分。 */
+  var permCache = Object.create(null);
+
+  function permOf(id) {
+    if (!permCache[id]) permCache[id] = shuffle([0, 1, 2, 3]);
+    return permCache[id];
+  }
 
   /* ---------- 结果档位文案 ---------- */
   var TIERS = {
@@ -88,12 +98,12 @@
     },
     hidden: {
       kicker: "解锁隐藏内容",
-      title: "370 分以上 · 你可以不用密钥进来了",
+      title: "370 分以上 · 你拿到一张契合凭证",
       desc:
         "这个分数意味着我们在几乎所有要紧的问题上都给了同一个答案。" +
-        "所以那扇门对你不需要钥匙——下面这个入口是长期有效的，" +
-        "点开就是灵魂契合的完整内容，不用再问我要口令。",
-      unlock: true
+        "下面这串凭证只属于这次答题——把它发给我，我核对过后，" +
+        "单独给你一条专属链接，点开就是灵魂契合的完整内容。",
+      proof: true
     },
     wish: {
       kicker: "满分 · 一个愿望",
@@ -104,7 +114,7 @@
       coupon: "wish",
       couponLabel: "一个愿望",
       couponHint: "想好了再告诉我，这串只用一次。",
-      unlock: true
+      proof: true
     }
   };
 
@@ -183,20 +193,12 @@
       picked.push(x);
     });
 
-    /* 每题生成一个随机选项排列，让正确答案不在固定位置（A），
-       但不改动评分——data-pick 仍存原始下标，scoreOf 不受影响。
-       排列存进 state，刷新/回退都稳定。 */
-    var perms = {};
-    picked.forEach(function (x) {
-      perms[x.id] = shuffle([0, 1, 2, 3]);
-    });
-
     return {
+      v: 2, /* answers 存分值而非下标；旧版本进度在 restore 里作废 */
       ids: picked.map(function (x) {
         return x.id;
       }),
       answers: {},
-      perms: perms,
       idx: 0,
       affinity: 0,
       phase: "question",
@@ -228,9 +230,8 @@
   function totals() {
     var out = { 5: 0, 15: 0, 40: 0 };
     state.ids.forEach(function (id, i) {
-      var pick = state.answers[id];
-      if (typeof pick !== "number") return;
-      var s = scoreOf(id, pick);
+      var s = state.answers[id];
+      if (typeof s !== "number") return;
       if (i < 5) out[5] += s;
       if (i < 15) out[15] += s;
       out[40] += s;
@@ -252,7 +253,7 @@
       var raw = sessionStorage.getItem(SKEY);
       if (!raw) return null;
       var s = JSON.parse(raw);
-      if (!s || !Array.isArray(s.ids) || s.ids.length !== 40) return null;
+      if (!s || s.v !== 2 || !Array.isArray(s.ids) || s.ids.length !== 40) return null;
       /* 题库换过（抽到的题解不出来）就作废这次进度 */
       for (var i = 0; i < s.ids.length; i++) {
         if (!questionOf(s.ids[i])) return null;
@@ -295,12 +296,14 @@
     var stage = idx < 5 ? 1 : idx < 15 ? 2 : 3;
     var pct = Math.round((idx / state.ids.length) * 100);
 
-    var perm = (state.perms && state.perms[q.id]) || [0, 1, 2, 3];
+    /* data-pick 只放显示位（0..3），DOM 里不再出现原始下标；
+       点击时由 bindQuestion 通过内存排列映射回原始选项。 */
+    var perm = permOf(q.id);
     var opts = perm
       .map(function (origIdx, pos) {
         var o = q.o[origIdx];
         return (
-          '<button class="q-choice" type="button" data-pick="' + origIdx + '">' +
+          '<button class="q-choice" type="button" data-pick="' + pos + '">' +
           '<span class="q-key">' + "ABCD".charAt(pos) + "</span>" +
           "<span>" + C.esc(o[0]) + "</span></button>"
         );
@@ -326,10 +329,10 @@
       '<a class="back-link" href="index.html">退出测试</a>' +
       "</footer></div>";
 
-    bindQuestion();
+    bindQuestion(perm);
   }
 
-  function bindQuestion() {
+  function bindQuestion(perm) {
     var opts = root.querySelectorAll("[data-pick]");
     var locked = false;
 
@@ -343,7 +346,7 @@
           if (b !== btn) b.classList.add("is-dim");
         });
         setTimeout(function () {
-          commit(pick);
+          commit(perm[pick]);
         }, 190);
       });
     });
@@ -366,7 +369,9 @@
   /* ---------- 推进 ---------- */
   function commit(pick) {
     var id = state.ids[state.idx];
-    state.answers[id] = pick;
+    /* 只落「这题得了多少分」，不落选了哪个下标：
+       sessionStorage 里因此不含任何「选项 ↔ 分值」的可反推线索。 */
+    state.answers[id] = scoreOf(id, pick);
     state.idx += 1;
 
     if (state.idx === 5 || state.idx === 15) {
@@ -464,11 +469,17 @@
         "</div>";
     }
 
-    var unlock = "";
-    if (tier.unlock && bank.unlock && bank.unlock.token) {
-      unlock =
-        '<a class="btn" href="view.html?s=' + encodeURIComponent(bank.unlock.token) + '">' +
-        "直接进入灵魂契合</a>";
+    /* 契合凭证：只是一串随机码，本身打不开任何内容。
+       题库里不再放 soul 免密钥令牌，解开题库也拿不到私密通道钥匙。 */
+    var proof = "";
+    if (tier.proof && bank.redeem && bank.redeem.code) {
+      proof =
+        '<div class="coupon" data-allow-copy>' +
+        '<p class="coupon-label">' + C.esc(bank.redeem.label || "契合凭证") + "</p>" +
+        '<p class="coupon-code">' + C.esc(bank.redeem.code) + "</p>" +
+        '<p class="coupon-hint">' + C.esc(bank.redeem.hint || "") + "</p>" +
+        '<button class="btn ghost" type="button" data-act="copy-proof">复制契合凭证</button>' +
+        "</div>";
     }
 
     root.innerHTML =
@@ -480,28 +491,39 @@
       '<h1 class="result-title">' + C.esc(tier.title) + "</h1>" +
       '<p class="result-desc">' + C.esc(tier.desc) + "</p>" +
       coupon +
+      proof +
       '<div class="quiz-actions">' +
-      unlock +
       '<button class="btn ghost" type="button" data-act="restart">重新答题</button>' +
       '<a class="back-link" href="index.html">← 返回通道列表</a>' +
       "</div></div>";
 
+    function copyText(code, label) {
+      if (!code) return;
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(code).then(
+          function () {
+            C.toast(label + "已复制");
+          },
+          function () {
+            C.toast("复制失败，请手动记下：" + code, 4000);
+          }
+        );
+      } else {
+        C.toast(label + "：" + code, 5000);
+      }
+    }
+
     var copy = root.querySelector('[data-act="copy"]');
     if (copy) {
       copy.addEventListener("click", function () {
-        var code = bank.coupons[tier.coupon];
-        if (navigator.clipboard && navigator.clipboard.writeText) {
-          navigator.clipboard.writeText(code).then(
-            function () {
-              C.toast("兑换券已复制");
-            },
-            function () {
-              C.toast("复制失败，请手动记下：" + code, 4000);
-            }
-          );
-        } else {
-          C.toast("兑换券：" + code, 5000);
-        }
+        copyText(bank.coupons && tier.coupon && bank.coupons[tier.coupon], "兑换券");
+      });
+    }
+
+    var copyProof = root.querySelector('[data-act="copy-proof"]');
+    if (copyProof) {
+      copyProof.addEventListener("click", function () {
+        copyText(bank.redeem && bank.redeem.code, "契合凭证");
       });
     }
 
@@ -525,12 +547,18 @@
       '<a class="btn ghost" href="../index.html">返回公开名片</a></div>';
   }
 
-  function renderBroken() {
+  function renderBroken(reason) {
+    var legacy = reason === "legacy";
     root.innerHTML =
       '<div class="notice"><p class="notice-title">题库加载失败</p>' +
-      '<p class="notice-desc">没能解开题库密文。通常是 private/quiz.enc.js 与 ' +
-      "assets/js/quiz-bank.js 里的构建口令不是同一次生成的——" +
-      "重新运行 <code>node tools/build-quiz.js</code> 后一起部署即可。</p>" +
+      '<p class="notice-desc">' +
+      (legacy
+        ? "线上题库是旧版本（含免密钥令牌），已被停用。请用 " +
+          "<code>node tools/build-quiz.js</code> 重新加密并一起部署。"
+        : "没能解开题库密文。通常是 private/quiz.enc.js 与 " +
+          "assets/js/quiz-bank.js 里的口令不是同一次生成的——" +
+          "重新运行 <code>node tools/build-quiz.js</code> 后一起部署即可。") +
+      "</p>" +
       '<a class="btn ghost" href="index.html">返回通道列表</a></div>';
   }
 
@@ -545,7 +573,7 @@
     try {
       bank = await window.SoulBank.load();
     } catch (e) {
-      return renderBroken();
+      return renderBroken(e && e.message);
     }
 
     rules = bank.rules || {};
@@ -564,16 +592,9 @@
     render();
   }
 
-  /* 供测试直接调用判定逻辑 */
-  window.SoulQuiz = {
-    judge: judge,
-    get state() {
-      return state;
-    },
-    get bank() {
-      return bank;
-    }
-  };
+  /* 只暴露纯函数判定逻辑，不挂 state / bank：
+     否则控制台一行就能取到解密后的整份题库（含分值与券码）。 */
+  window.SoulQuiz = { judge: judge };
 
   window.addEventListener("offline", function () {
     if (!C.isOnline()) renderOffline();

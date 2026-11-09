@@ -286,7 +286,7 @@
         '<button class="choice-card" type="button" data-act="quiz">' +
         '<span class="choice-kicker">约 5 分钟</span>' +
         '<strong>先做契合测试</strong>' +
-        '<span class="choice-desc">40 道题分三段，答到 370 分就能免密钥进来，还带券。</span>' +
+        '<span class="choice-desc">40 道题分三段，答到 370 分能领契合凭证，还带券。</span>' +
         '<span class="choice-go">开始答题 →</span></button>' +
         '<button class="choice-card" type="button" data-act="key">' +
         '<span class="choice-kicker">已有口令</span>' +

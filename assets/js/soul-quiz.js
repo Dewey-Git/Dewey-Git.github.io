@@ -1,25 +1,26 @@
 /**
- * 灵魂契合测试 · 分阶段引擎（v14）
+ * 灵魂契合测试 · 分阶段引擎（v15）
  * ------------------------------------------------------------
- * 题目与分值都在密文里（private/quiz.enc.js），本文件只负责流程：
+ * 题目与分值都在密文里（private/quiz.enc.js），本文件只负责流程。
+ * 题量分三段下发：5 → 15 → 20，合计 40；界面上不暴露总题数。
  *
  *   第一段  5 题  满分 50
  *     ≤30  → 直接出结果：「不算契合，但正好互补」（不再往下问）
  *     =50  → 完全契合，好感 +2，必须继续
  *     其他 → 好感 +1，可选继续；不答则按「中等契合」收尾
  *
- *   第二段  +10 题  累计满分 150
- *     ≤90  → 中等匹配，收尾
- *     =150 → 完全契合，好感 +2，必须继续
+ *   第二段  +15 题  累计满分 200
+ *     <122 → 中等匹配，收尾
+ *     =200 → 完全契合，好感 +2，必须继续
  *     其他 → 好感 +1，可选继续；不答则按「高等契合」收尾
  *
- *   第三段  +25 题（其中最后 10 题固定）  累计满分 400
+ *   第三段  +20 题（其中最后 10 题固定）  累计满分 400
  *     <300      → 高契合，赠奶茶券
  *     300–369   → 请吃饭券
  *     370–399   → 发「契合凭证」，本人核对后手工签发专属链接
  *     =400      → 再加一个愿望券
  *
- * 抽题：从 60 题的池里随机抽 5 + 10 + 15（不重复），最后 10 题固定，共 40 题。
+ * 抽题：从 60 题的池里随机抽 5 + 15 + 10（不重复），最后 10 题固定，共 40 题。
  * 进度存在 sessionStorage（关掉标签页即失效），刷新不丢。
  */
 (function () {
@@ -30,6 +31,13 @@
   if (!root || !C || !window.SoulBank) return;
 
   var SKEY = "card-quiz-v1";
+
+  /* 三段题量（合计 40）。题量只在这里定义，题库里的 rules 只用于最终档位分数线。 */
+  var STAGE_SIZES = [5, 15, 20];
+  var STAGE_ENDS = [5, 20, 40];
+  var TOTAL = 40;
+  /* 及格线占累计满分的比例：第一段 ceil(50×0.61)=31，第二段 ceil(200×0.61)=122 */
+  var PASS_RATIO = 0.61;
 
   var bank = null;
   var rules = null;
@@ -66,21 +74,21 @@
       kicker: "中等匹配",
       title: "中等匹配 · 值得再聊一次",
       desc:
-        "15 题下来，我们的答案有一半左右对得上。这个分数不高不低，恰好是" +
+        "答到这里，我们的答案有一半左右对得上。这个分数不高不低，恰好是" +
         "「相处起来没有大雷，但要认真谈谈价值观」的位置。如果你愿意，带着这份结果来问我吧。"
     },
     high: {
       kicker: "高等契合",
       title: "高等契合 · 已经很少见",
       desc:
-        "15 题过了 90 分，说明在多数日常选择和处事方式上，我们的方向是一致的。" +
-        "你选择停在这里，我尊重。不过说实话，剩下那 25 题才是我真正在意的问题。"
+        "这一段答下来，分数不低，说明在多数日常选择和处事方式上，我们的方向是一致的。" +
+        "你选择停在这里，我尊重。不过说实话，后面那些题才是我真正在意的问题。"
     },
     tea: {
       kicker: "高契合",
       title: "高契合 · 先请你喝杯奶茶",
       desc:
-        "40 题走完，我们的重合度不低。这个分数放在现实里，已经足够支撑一次不尴尬的见面。" +
+        "全部答完，我们的重合度不低。这个分数放在现实里，已经足够支撑一次不尴尬的见面。" +
         "奶茶券在这里，随时可以兑现——但你得先来找我要。",
       coupon: "tea",
       couponLabel: "请喝奶茶",
@@ -109,8 +117,8 @@
       kicker: "满分 · 一个愿望",
       title: "400 分 · 你可以提一个愿望",
       desc:
-        "全对。40 题一道没错，这件事的概率低到我不太相信是巧合。" +
-        "所以除了那份完整内容，你还拿到一个愿望——只要不违法、不过分，我都会认真去做。",
+        "全对。一道都没错，这件事的概率低到我不太相信是巧合。" +
+        "所以除了那份完整内容，你还拿到一个愿望，我都会认真去做。",
       coupon: "wish",
       couponLabel: "一个愿望",
       couponHint: "想好了再告诉我，这串只用一次。",
@@ -119,23 +127,23 @@
   };
 
   /* ---------- 判定（纯函数，便于单独测试） ---------- */
+  /* 每段满分 = 累计题数 × 10，逐段按题量重算，避免沿用固定分数线。 */
+  function maxOf(stage) {
+    var max = 0;
+    for (var i = 0; i < stage && i < STAGE_SIZES.length; i++) max += STAGE_SIZES[i] * 10;
+    return max;
+  }
+
   function judge(stage, cum, R) {
     R = R || rules || {};
 
-    if (stage === 1) {
-      var stop1 = (R.s1 && R.s1.stopBelow) || 31;
-      var perfect1 = (R.s1 && R.s1.perfect) || 50;
-      if (cum < stop1) return { end: true, tier: "comp" };
-      if (cum >= perfect1) return { affinity: 2, must: true, tier: "perfect" };
-      return { affinity: 1, must: false, stopTier: "mid" };
-    }
-
-    if (stage === 2) {
-      var stop2 = (R.s2 && R.s2.stopBelow) || 91;
-      var perfect2 = (R.s2 && R.s2.perfect) || 150;
-      if (cum < stop2) return { end: true, tier: "mid15" };
-      if (cum >= perfect2) return { affinity: 2, must: true, tier: "perfect" };
-      return { affinity: 1, must: false, stopTier: "high" };
+    if (stage === 1 || stage === 2) {
+      var max = maxOf(stage);
+      if (cum < Math.ceil(max * PASS_RATIO)) {
+        return { end: true, tier: stage === 1 ? "comp" : "mid15" };
+      }
+      if (cum >= max) return { affinity: 2, must: true, tier: "perfect" };
+      return { affinity: 1, must: false, stopTier: stage === 1 ? "mid" : "high" };
     }
 
     var wish = R.wish || 400;
@@ -160,10 +168,10 @@
   }
 
   function buildRun(b) {
-    var R = b.rules || {};
-    var s1 = (R.s1 && R.s1.size) || 5;
-    var s2 = (R.s2 && R.s2.size) || 10;
-    var s3 = ((R.s3 && R.s3.size) || 25) - (b.final.length || 10);
+    /* 题量固定按 5 / 15 / 20 下发，最后 20 题里的末 10 题来自固定题库 */
+    var s1 = STAGE_SIZES[0];
+    var s2 = STAGE_SIZES[1];
+    var s3 = STAGE_SIZES[2] - (b.final.length || 10);
 
     var pool = shuffle(
       b.pool.map(function (item, i) {
@@ -194,7 +202,7 @@
     });
 
     return {
-      v: 2, /* answers 存分值而非下标；旧版本进度在 restore 里作废 */
+      v: 3, /* 分段改为 5/15/20；旧版本进度在 restore 里作废 */
       ids: picked.map(function (x) {
         return x.id;
       }),
@@ -228,13 +236,16 @@
   }
 
   function totals() {
-    var out = { 5: 0, 15: 0, 40: 0 };
+    var out = {};
+    STAGE_ENDS.forEach(function (end) {
+      out[end] = 0;
+    });
     state.ids.forEach(function (id, i) {
       var s = state.answers[id];
       if (typeof s !== "number") return;
-      if (i < 5) out[5] += s;
-      if (i < 15) out[15] += s;
-      out[40] += s;
+      STAGE_ENDS.forEach(function (end) {
+        if (i < end) out[end] += s;
+      });
     });
     return out;
   }
@@ -253,7 +264,7 @@
       var raw = sessionStorage.getItem(SKEY);
       if (!raw) return null;
       var s = JSON.parse(raw);
-      if (!s || s.v !== 2 || !Array.isArray(s.ids) || s.ids.length !== 40) return null;
+      if (!s || s.v !== 3 || !Array.isArray(s.ids) || s.ids.length !== TOTAL) return null;
       /* 题库换过（抽到的题解不出来）就作废这次进度 */
       for (var i = 0; i < s.ids.length; i++) {
         if (!questionOf(s.ids[i])) return null;
@@ -273,7 +284,8 @@
   }
 
   /* ---------- 渲染：题面 ---------- */
-  var STAGE_LABEL = ["", "第一段 · 5 题", "第二段 · 10 题", "第三段 · 25 题"];
+  /* 只标「第几段」，不带题量：否则第三段一露面就能反推出总题数 */
+  var STAGE_LABEL = ["", "第一段", "第二段", "第三段"];
 
   function affinityChip() {
     if (!state.affinity) return "";
@@ -293,8 +305,12 @@
     if (!q) return renderBroken();
 
     var no = idx + 1;
-    var stage = idx < 5 ? 1 : idx < 15 ? 2 : 3;
-    var pct = Math.round((idx / state.ids.length) * 100);
+    var stage = idx < STAGE_ENDS[0] ? 1 : idx < STAGE_ENDS[1] ? 2 : 3;
+    /* 进度条只表示「本段走了多少」，跨段清零；界面上不出现总题数 */
+    var stageStart = stage === 1 ? 0 : STAGE_ENDS[stage - 2];
+    var stageSize = STAGE_SIZES[stage - 1];
+    var stageDone = idx - stageStart;
+    var pct = Math.round((stageDone / stageSize) * 100);
 
     /* data-pick 只放显示位（0..3），DOM 里不再出现原始下标；
        点击时由 bindQuestion 通过内存排列映射回原始选项。 */
@@ -314,9 +330,9 @@
       '<div class="quiz-shell">' +
       '<header class="quiz-top">' +
       '<p class="gate-kicker">Soul Match · ' + STAGE_LABEL[stage] + "</p>" +
-      '<div class="quiz-bar" role="progressbar" aria-valuemin="0" aria-valuemax="40" ' +
-      'aria-valuenow="' + no + '"><i style="width:' + pct + '%"></i></div>' +
-      '<div class="quiz-row"><span>第 ' + no + " / " + state.ids.length + " 题</span>" +
+      '<div class="quiz-bar" role="progressbar" aria-valuemin="0" aria-valuemax="' +
+      stageSize + '" aria-valuenow="' + stageDone + '"><i style="width:' + pct + '%"></i></div>' +
+      '<div class="quiz-row"><span>第 ' + no + " 题</span>" +
       affinityChip() + "</div>" +
       "</header>" +
       '<section class="q-card">' +
@@ -356,7 +372,7 @@
       back.addEventListener("click", function () {
         if (state.idx === 0) return;
         /* 只允许在本段内回退，避免跨过已经结算的检查点 */
-        var floor = state.idx > 15 ? 15 : state.idx > 5 ? 5 : 0;
+        var floor = state.idx > STAGE_ENDS[1] ? STAGE_ENDS[1] : state.idx > STAGE_ENDS[0] ? STAGE_ENDS[0] : 0;
         if (state.idx - 1 < floor) return;
         state.idx -= 1;
         delete state.answers[state.ids[state.idx]];
@@ -374,9 +390,10 @@
     state.answers[id] = scoreOf(id, pick);
     state.idx += 1;
 
-    if (state.idx === 5 || state.idx === 15) {
-      var stage = state.idx === 5 ? 1 : 2;
-      var cum = state.idx === 5 ? totals()[5] : totals()[15];
+    /* 每段答满即做一次条件校验，通过（或用户选择继续）后才进入下一段 */
+    if (state.idx === STAGE_ENDS[0] || state.idx === STAGE_ENDS[1]) {
+      var stage = state.idx === STAGE_ENDS[0] ? 1 : 2;
+      var cum = totals()[STAGE_ENDS[stage - 1]];
       var verdict = judge(stage, cum);
       state.affinity += verdict.affinity || 0;
       state.gate = { stage: stage, cum: cum, verdict: verdict };
@@ -384,9 +401,9 @@
       if (verdict.end) {
         state.result = { tier: verdict.tier, cum: cum, at: state.idx };
       }
-    } else if (state.idx === 40) {
-      var final = totals()[40];
-      state.result = { tier: judge(3, final).tier, cum: final, at: 40 };
+    } else if (state.idx === TOTAL) {
+      var final = totals()[TOTAL];
+      state.result = { tier: judge(3, final).tier, cum: final, at: TOTAL };
       state.phase = "result";
     }
 
@@ -400,7 +417,7 @@
     var g = state.gate;
     var v = g.verdict;
     var perfect = !!v.must;
-    var max = g.stage === 1 ? 50 : 150;
+    var max = maxOf(g.stage);
 
     root.innerHTML =
       '<div class="gate-card">' +
@@ -412,9 +429,8 @@
       '<p class="gate-desc">' +
       (perfect
         ? "这一段满分。好感 +2，下一段是必答题——没有「到此为止」这个选项。"
-        : "这一段我们合上了不少。好感 +1，接下来还有 " +
-          (g.stage === 1 ? "10" : "25") +
-          " 题，答完才知道能拿到什么。不想继续也没关系，我会按现在的分数给你一个结果。") +
+        : "这一段我们合上了不少。好感 +1，接下来还有一段，答完才知道能拿到什么。" +
+          "不想继续也没关系，我会按现在的分数给你一个结果。") +
       "</p>" +
       '<div class="affinity-pop">' + (perfect ? "好感 +2" : "契合 +1") + "</div>" +
       '<div class="gate-actions">' +
@@ -442,7 +458,7 @@
     var stop = root.querySelector('[data-act="stop"]');
     if (stop) {
       stop.addEventListener("click", function () {
-        state.result = { tier: v.stopTier, cum: g.cum, at: g.stage === 1 ? 5 : 15 };
+        state.result = { tier: v.stopTier, cum: g.cum, at: STAGE_ENDS[g.stage - 1] };
         state.phase = "result";
         save();
         render();
@@ -453,9 +469,10 @@
 
   /* ---------- 渲染：结果 ---------- */
   function renderResult() {
-    var r = state.result || { tier: "comp", cum: 0, at: 5 };
+    var r = state.result || { tier: "comp", cum: 0, at: STAGE_ENDS[0] };
     var tier = TIERS[r.tier] || TIERS.comp;
-    var max = r.at === 40 ? 400 : r.at === 15 ? 150 : 50;
+    var stage = r.at >= TOTAL ? 3 : r.at > STAGE_ENDS[0] ? 2 : 1;
+    var max = maxOf(stage);
     var pct = Math.round((r.cum / max) * 100);
 
     var coupon = "";
@@ -486,7 +503,9 @@
       '<div class="quiz-result is-' + r.tier + '">' +
       '<p class="gate-kicker">' + C.esc(tier.kicker) + "</p>" +
       '<p class="score-num">' + r.cum + '<span>/' + max + "</span></p>" +
-      '<p class="score-tip">契合度 ' + pct + "% · 答到第 " + r.at + " 题" +
+      /* 中途收尾才显示停在第几题；全部答完不写题数，免得暴露总量 */
+      '<p class="score-tip">契合度 ' + pct + "%" +
+      (r.at < TOTAL ? " · 答到第 " + r.at + " 题" : "") +
       (state.affinity ? " · 好感 +" + state.affinity : "") + "</p>" +
       '<h1 class="result-title">' + C.esc(tier.title) + "</h1>" +
       '<p class="result-desc">' + C.esc(tier.desc) + "</p>" +

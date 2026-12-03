@@ -2,17 +2,17 @@
 window.CHANNEL_ROTATION = {
   "dating": {
     "keyId": "06cd2501",
-    "issuedAt": "2026-10-28T08:52:40.833Z",
+    "issuedAt": "2026-12-03T05:58:12.478Z",
     "scheme": "dek"
   },
   "interview": {
     "keyId": "b97990b0",
-    "issuedAt": "2026-10-28T08:52:40.496Z",
+    "issuedAt": "2026-12-03T05:58:12.217Z",
     "scheme": "dek"
   },
   "soul": {
     "keyId": "7a3554c6",
-    "issuedAt": "2026-10-28T08:52:41.129Z",
+    "issuedAt": "2026-12-03T05:58:12.673Z",
     "scheme": "dek"
   }
 };

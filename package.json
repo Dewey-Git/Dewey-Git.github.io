@@ -9,6 +9,8 @@
   "scripts": {
     "encrypt": "node tools/rotate.js",
     "ticket": "node tools/rotate.js",
+    "quiz": "node tools/build-quiz.js",
+    "set-admin": "node tools/set-admin.js",
     "package": "node tools/package.js",
     "verify": "node tools/verify.js"
   }
